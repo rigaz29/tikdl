@@ -3,4 +3,5 @@ node_modules/
 .env.local
 cookies.txt
 *.log
+*.log.*
 .DS_Store

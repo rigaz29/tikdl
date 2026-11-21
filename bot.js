@@ -24,6 +24,16 @@ const CONFIG = {
     allowedUpdates: ["message", "callback_query"],
   },
 
+  // Logging to disk. Without it the only record of a crash is the terminal the
+  // bot was started from, which is gone by the time anyone asks what happened.
+  log: {
+    // Set LOG_TO_FILE=0 to keep logging to the console only.
+    toFile: !["0", "false", "no"].includes(String(process.env.LOG_TO_FILE).toLowerCase()),
+    file: process.env.LOG_FILE || path.join(__dirname, "bot.log"),
+    maxBytes: 5 * 1024 * 1024,  // rotate once bot.log passes this
+    keep: 3,                    // bot.log.1 … bot.log.3, oldest discarded
+  },
+
   rateLimit: {
     window: 10_000,
     maxRequests: 20,
@@ -141,10 +151,53 @@ const LOG_COLORS = {
 
 const DEBUG_ENABLED = ["1", "true"].includes(String(process.env.LOG_DEBUG).toLowerCase());
 
+// Set once if writing to the log file fails, so a bad path or a full disk
+// degrades to console-only logging instead of warning on every single line.
+let fileLoggingBroken = false;
+
+/** bot.log.2 → .3, bot.log.1 → .2, bot.log → .1, oldest discarded. */
+function rotateLogIfNeeded() {
+  let size;
+  try {
+    size = fs.statSync(CONFIG.log.file).size;
+  } catch {
+    return; // no log file yet
+  }
+  if (size < CONFIG.log.maxBytes) return;
+
+  const { file, keep } = CONFIG.log;
+  fs.rmSync(`${file}.${keep}`, { force: true });
+  for (let i = keep - 1; i >= 1; i--) {
+    if (fs.existsSync(`${file}.${i}`)) fs.renameSync(`${file}.${i}`, `${file}.${i + 1}`);
+  }
+  fs.renameSync(file, `${file}.1`);
+}
+
+/**
+ * Appended synchronously on purpose. The lines worth having are the ones
+ * written just before the process dies, and a buffered stream drops exactly
+ * those on process.exit() — which is how the bot leaves on a fatal error.
+ */
+function writeLogLine(line) {
+  if (!CONFIG.log.toFile || fileLoggingBroken) return;
+  try {
+    rotateLogIfNeeded();
+    fs.appendFileSync(CONFIG.log.file, `${line}\n`);
+  } catch (err) {
+    fileLoggingBroken = true;
+    console.log(
+      `${LOG_COLORS.WARN}[${new Date().toISOString()}] [WARN] ` +
+        `File logging off (${CONFIG.log.file}): ${err.message}${LOG_COLORS.RESET}`
+    );
+  }
+}
+
 function log(level, message) {
   const ts = new Date().toISOString();
   const color = LOG_COLORS[level] || LOG_COLORS.RESET;
   console.log(`${color}[${ts}] [${level}] ${message}${LOG_COLORS.RESET}`);
+  // No colour escapes in the file — they make it unreadable in grep and less.
+  writeLogLine(`[${ts}] [${level}] ${message}`);
 }
 
 /** For intentionally-swallowed errors, so they stay diagnosable. Enable with LOG_DEBUG=1. */
@@ -1942,6 +1995,7 @@ async function main() {
 
   log("OK", "Bot is running! Press Ctrl+C to stop.");
   log("INFO", `Cookies: ${hasCookiesFile ? "✅" : "❌"}  |  yt-dlp: ${ytdlpAvailable ? "✅" : "❌"}`);
+  log("INFO", `pid ${process.pid} · log: ${CONFIG.log.toFile ? CONFIG.log.file : "console only"}`);
 
   const shutdown = () => {
     shuttingDown = true;
@@ -1981,6 +2035,6 @@ process.on("unhandledRejection", (err) => {
 });
 
 main().catch((err) => {
-  log("ERROR", `Fatal: ${err.message}`);
+  log("ERROR", `Fatal: ${err?.stack || err?.message || err}`);
   process.exit(1);
 });
