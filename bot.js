@@ -1,4 +1,6 @@
-require("dotenv").config();
+// quiet: dotenv 17+ announces "injected env (n) from .env" on stderr, which
+// would otherwise land in the journal above the bot's own startup lines.
+require("dotenv").config({ quiet: true });
 
 const { Bot, InputFile, GrammyError, HttpError } = require("grammy");
 const { run } = require("@grammyjs/runner");
